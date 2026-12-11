@@ -3,6 +3,7 @@
 // Halaman web + video MJPEG. Halaman di port 80, video di port 81.
 // Alamat: http://esp32cam.local
 #include "application.h"
+#include "cam_camera.h"
 
 #include <esp_camera.h>
 #include <esp_http_server.h>
@@ -92,23 +93,26 @@ static bool StartServer(httpd_handle_t* server, int port, const char* path,
 }
 
 // Tunggu sampai Xiaozhi siaga (WiFi sudah tersambung), baru nyalakan server
-static void StartTask(void*) {
+static void StartTask(void* arg) {
     while (Application::GetInstance().GetDeviceState() != kDeviceStateIdle) {
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
+    bool camera_ok = static_cast<CamCamera*>(arg)->Start();
     if (StartServer(&page_server, 80, "/", PageHandler)) {
         if (mdns_init() == ESP_OK) {
             mdns_hostname_set("esp32cam");
             mdns_service_add(nullptr, "_http", "_tcp", 80, nullptr, 0);
         }
     }
-    StartServer(&video_server, 81, "/stream", VideoHandler);
+    if (camera_ok) {
+        StartServer(&video_server, 81, "/stream", VideoHandler);
+    }
     ESP_LOGI(kTag, "Video siap di http://esp32cam.local");
     vTaskDelete(nullptr);
 }
 
-inline void Init() {
-    xTaskCreate(StartTask, "web_start", 4096, nullptr, 2, nullptr);
+inline void Init(CamCamera* camera) {
+    xTaskCreate(StartTask, "web_start", 6144, camera, 2, nullptr);
 }
 
 inline std::string Address() {
