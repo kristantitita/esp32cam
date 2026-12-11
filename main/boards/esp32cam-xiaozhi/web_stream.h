@@ -28,6 +28,15 @@ static std::atomic<bool> wanted{false};       // diminta menyala
 static std::atomic<bool> running{false};      // server sedang hidup
 static std::atomic<bool> resume_chat{false};  // dengarkan lagi setelah mati
 
+inline bool StopForChat();
+
+// Tombol "Matikan video" di halaman web, sama seperti tombol di robot
+static esp_err_t StopHandler(httpd_req_t* req) {
+    esp_err_t result = httpd_resp_send(req, "ok", HTTPD_RESP_USE_STRLEN);
+    StopForChat();
+    return result;
+}
+
 static esp_err_t PageHandler(httpd_req_t* req) {
     static const char kPage[] =
         "<!doctype html><html><head><meta charset='utf-8'>"
@@ -42,7 +51,12 @@ static esp_err_t PageHandler(httpd_req_t* req) {
         "<div><button onclick=\"m('kiri')\">&#9664;</button>"
         "<button onclick=\"m('mundur')\">&#9660;</button>"
         "<button onclick=\"m('kanan')\">&#9654;</button></div>"
-        "<script>function m(d){fetch('/move?d='+d);}</script>"
+        "<div><button style='width:290px;font-size:22px;background:#c33' onclick='s()'>"
+        "Matikan video</button></div><p id='t'></p>"
+        "<script>function m(d){fetch('/move?d='+d);}"
+        "function s(){fetch('/stop').then(function(){"
+        "document.getElementById('v').src='';"
+        "document.getElementById('t').textContent='Video dimatikan';});}</script>"
         "<script>document.getElementById('v').src='http://'+location.hostname+':81/stream';</script>"
         "</body></html>";
     httpd_resp_set_type(req, "text/html");
@@ -124,6 +138,11 @@ static void StartServers() {
     move_uri.method = HTTP_GET;
     move_uri.handler = MoveHandler;
     httpd_register_uri_handler(page_server, &move_uri);
+    httpd_uri_t stop_uri = {};
+    stop_uri.uri = "/stop";
+    stop_uri.method = HTTP_GET;
+    stop_uri.handler = StopHandler;
+    httpd_register_uri_handler(page_server, &stop_uri);
     if (!mdns_started && mdns_init() == ESP_OK) {
         mdns_hostname_set("esp32cam");
         mdns_service_add(nullptr, "_http", "_tcp", 80, nullptr, 0);
