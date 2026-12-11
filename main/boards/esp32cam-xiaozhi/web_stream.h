@@ -5,6 +5,7 @@
 // Hanya menyala saat diminta lewat suara, mati saat tombol ditekan.
 #include "application.h"
 #include "cam_camera.h"
+#include "robot.h"
 
 #include <esp_camera.h>
 #include <esp_http_server.h>
@@ -35,10 +36,27 @@ static esp_err_t PageHandler(httpd_req_t* req) {
         "<body style='margin:0;background:#111;color:#eee;font-family:sans-serif;text-align:center'>"
         "<h3>Kamera Xiaozhi</h3>"
         "<img id='v' style='width:100%;max-width:640px' alt='video'>"
+        "<style>button{width:90px;height:70px;margin:6px;font-size:30px;border:0;"
+        "border-radius:14px;background:#2a6;color:#fff;touch-action:manipulation}</style>"
+        "<div><button onclick=\"m('maju')\">&#9650;</button></div>"
+        "<div><button onclick=\"m('kiri')\">&#9664;</button>"
+        "<button onclick=\"m('mundur')\">&#9660;</button>"
+        "<button onclick=\"m('kanan')\">&#9654;</button></div>"
+        "<script>function m(d){fetch('/move?d='+d);}</script>"
         "<script>document.getElementById('v').src='http://'+location.hostname+':81/stream';</script>"
         "</body></html>";
     httpd_resp_set_type(req, "text/html");
     return httpd_resp_send(req, kPage, HTTPD_RESP_USE_STRLEN);
+}
+
+static esp_err_t MoveHandler(httpd_req_t* req) {
+    char query[32] = {};
+    char direction[12] = {};
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK &&
+        httpd_query_key_value(query, "d", direction, sizeof(direction)) == ESP_OK) {
+        robot::Move(direction);
+    }
+    return httpd_resp_send(req, "ok", HTTPD_RESP_USE_STRLEN);
 }
 
 static esp_err_t VideoHandler(httpd_req_t* req) {
@@ -101,6 +119,11 @@ static void StartServers() {
         wanted = false;   // gagal: dibereskan di putaran berikutnya
         return;
     }
+    httpd_uri_t move_uri = {};
+    move_uri.uri = "/move";
+    move_uri.method = HTTP_GET;
+    move_uri.handler = MoveHandler;
+    httpd_register_uri_handler(page_server, &move_uri);
     if (!mdns_started && mdns_init() == ESP_OK) {
         mdns_hostname_set("esp32cam");
         mdns_service_add(nullptr, "_http", "_tcp", 80, nullptr, 0);

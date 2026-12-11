@@ -4,6 +4,7 @@
 #include "button.h"
 #include "config.h"
 #include "cam_camera.h"
+#include "robot.h"
 #include "web_stream.h"
 #include "mcp_server.h"
 #include "led/led.h"
@@ -60,13 +61,16 @@ public:
 // Menyala = silakan bicara. Berkedip = tunggu. Mati = siaga atau sedang menjawab.
 class StatusLed : public Led {
 private:
-    static constexpr uint32_t kDuty = 8;   // 0-255, naikkan kalau kurang terang
+    static constexpr uint32_t kDuty = 8;        // 0-255, terang untuk status
+    static constexpr uint32_t kDanceDuty = 90;  // 0-255, terang saat joget
+    uint32_t duty_ = kDuty;
+    bool dancing_ = false;
     esp_timer_handle_t timer_ = nullptr;
     bool lit_ = false;
 
     void Set(bool on) {
         lit_ = on;
-        ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1, on ? kDuty : 0);
+        ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1, on ? duty_ : 0);
         ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1);
     }
 
@@ -99,7 +103,23 @@ public:
         ESP_ERROR_CHECK(esp_timer_create(&args, &timer_));
     }
 
+    // Selama joget LED berkedip terang, apa pun status Xiaozhi
+    void SetDancing(bool dancing) {
+        esp_timer_stop(timer_);
+        dancing_ = dancing;
+        duty_ = dancing ? kDanceDuty : kDuty;
+        if (dancing) {
+            Set(true);
+            esp_timer_start_periodic(timer_, 200 * 1000);
+        } else {
+            OnStateChanged();
+        }
+    }
+
     void OnStateChanged() override {
+        if (dancing_) {
+            return;
+        }
         esp_timer_stop(timer_);   // aman walau timer tidak berjalan
         switch (Application::GetInstance().GetDeviceState()) {
             case kDeviceStateListening:
@@ -121,6 +141,11 @@ public:
     }
 };
 
+static StatusLed& GetStatusLed() {
+    static StatusLed led;
+    return led;
+}
+
 class Esp32CamBoard : public WifiBoard {
 private:
     Button talk_button_;
@@ -134,6 +159,9 @@ private:
                 EnterWifiConfigMode();
                 return;
             }
+            if (robot::StopDance()) {
+                return;
+            }
             if (web_stream::StopForChat()) {
                 return;   // Xiaozhi aktif lagi setelah video mati
             }
@@ -145,7 +173,29 @@ public:
     Esp32CamBoard() : talk_button_(TALK_BUTTON_GPIO) {
         InitializeButtons();
         camera_ = new CamCamera();
+        robot::Init([](bool on) { GetStatusLed().SetDancing(on); });
         web_stream::Init(camera_);
+        McpServer::GetInstance().AddTool(
+            "self.robot.move",
+            "Move the robot a short step; it stops by itself. direction must be exactly one of: "
+            "'maju' (forward), 'mundur' (backward), 'kiri' (turn left), 'kanan' (turn right). "
+            "Keep your spoken reply very short.",
+            PropertyList({Property("direction", kPropertyTypeString)}),
+            [](const PropertyList& properties) -> ToolResult {
+                if (!robot::Move(properties["direction"].value<std::string>())) {
+                    return std::unexpected("Use maju, mundur, kiri or kanan");
+                }
+                return true;
+            });
+        McpServer::GetInstance().AddTool(
+            "self.robot.dance",
+            "Make the robot dance with its song (user says e.g. 'joget'). Reply with only a few "
+            "words; the song starts after your reply and the voice chat ends.",
+            PropertyList(),
+            [](const PropertyList&) -> ToolResult {
+                robot::Dance();
+                return true;
+            });
         McpServer::GetInstance().AddTool(
             "self.camera.start_stream",
             "Start live video streaming from the camera (user says e.g. 'streaming kamera'). "
@@ -159,8 +209,7 @@ public:
     }
 
     virtual Led* GetLed() override {
-        static StatusLed led;
-        return &led;
+        return &GetStatusLed();
     }
 
     virtual Camera* GetCamera() override {

@@ -9,7 +9,8 @@
                 "CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y",
                 "CONFIG_CAMERA_OV2640_SUPPORT=y",
                 "CONFIG_WAKE_WORD_DISABLED=y",
-                "CONFIG_LWIP_MAX_SOCKETS=16"
+                "CONFIG_LWIP_MAX_SOCKETS=16",
+                "CONFIG_ESP_CONSOLE_NONE=y"
             ]
         }
     ]
