@@ -2,6 +2,7 @@
 
 // Halaman web + video MJPEG. Halaman di port 80, video di port 81.
 // Alamat: http://esp32cam.local
+// Hanya menyala saat diminta lewat suara, mati saat tombol ditekan.
 #include "application.h"
 #include "cam_camera.h"
 
@@ -13,6 +14,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <mdns.h>
+#include <atomic>
 #include <cstdio>
 #include <string>
 
@@ -21,6 +23,9 @@ namespace web_stream {
 static const char* kTag = "WebStream";
 static httpd_handle_t page_server = nullptr;
 static httpd_handle_t video_server = nullptr;
+static std::atomic<bool> wanted{false};       // diminta menyala
+static std::atomic<bool> running{false};      // server sedang hidup
+static std::atomic<bool> resume_chat{false};  // dengarkan lagi setelah mati
 
 static esp_err_t PageHandler(httpd_req_t* req) {
     static const char kPage[] =
@@ -40,7 +45,7 @@ static esp_err_t VideoHandler(httpd_req_t* req) {
     httpd_resp_set_type(req, "multipart/x-mixed-replace;boundary=frame");
     esp_err_t result = ESP_OK;
 
-    while (result == ESP_OK) {
+    while (result == ESP_OK && running) {
         // WiFi hemat daya membuat video tersendat
         wifi_ps_type_t ps = WIFI_PS_NONE;
         if (esp_wifi_get_ps(&ps) == ESP_OK && ps != WIFI_PS_NONE) {
@@ -63,13 +68,9 @@ static esp_err_t VideoHandler(httpd_req_t* req) {
         }
         esp_camera_fb_return(fb);
 
-        // Saat ngobrol video diperlambat supaya suara tidak putus
-        DeviceState state = Application::GetInstance().GetDeviceState();
-        bool chatting = state == kDeviceStateConnecting || state == kDeviceStateListening ||
-                        state == kDeviceStateSpeaking;
-        vTaskDelay(pdMS_TO_TICKS(chatting ? 400 : 100));
+        vTaskDelay(pdMS_TO_TICKS(100));   // sekitar 10 gambar per detik
     }
-    return result;
+    return ESP_FAIL;   // tutup koneksi browser
 }
 
 static bool StartServer(httpd_handle_t* server, int port, const char* path,
@@ -92,27 +93,87 @@ static bool StartServer(httpd_handle_t* server, int port, const char* path,
     return true;
 }
 
-// Tunggu sampai Xiaozhi siaga (WiFi sudah tersambung), baru nyalakan server
-static void StartTask(void* arg) {
-    while (Application::GetInstance().GetDeviceState() != kDeviceStateIdle) {
+static void StartServers() {
+    static bool mdns_started = false;
+    running = true;
+    if (!StartServer(&page_server, 80, "/", PageHandler) ||
+        !StartServer(&video_server, 81, "/stream", VideoHandler)) {
+        wanted = false;   // gagal: dibereskan di putaran berikutnya
+        return;
+    }
+    if (!mdns_started && mdns_init() == ESP_OK) {
+        mdns_hostname_set("esp32cam");
+        mdns_service_add(nullptr, "_http", "_tcp", 80, nullptr, 0);
+        mdns_started = true;
+    }
+    ESP_LOGI(kTag, "Streaming menyala");
+}
+
+static void StopServers() {
+    running = false;
+    vTaskDelay(pdMS_TO_TICKS(500));   // beri waktu pengirim video berhenti
+    if (video_server != nullptr) {
+        httpd_stop(video_server);
+        video_server = nullptr;
+    }
+    if (page_server != nullptr) {
+        httpd_stop(page_server);
+        page_server = nullptr;
+    }
+    ESP_LOGI(kTag, "Streaming mati");
+}
+
+static void ControlTask(void* arg) {
+    auto& app = Application::GetInstance();
+    // Kamera dinyalakan setelah WiFi tersambung
+    while (app.GetDeviceState() != kDeviceStateIdle) {
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
-    bool camera_ok = static_cast<CamCamera*>(arg)->Start();
-    if (StartServer(&page_server, 80, "/", PageHandler)) {
-        if (mdns_init() == ESP_OK) {
-            mdns_hostname_set("esp32cam");
-            mdns_service_add(nullptr, "_http", "_tcp", 80, nullptr, 0);
+    auto* camera = static_cast<CamCamera*>(arg);
+    camera->Start();
+
+    int listening_ticks = 0;
+    while (true) {
+        vTaskDelay(pdMS_TO_TICKS(200));
+        DeviceState state = app.GetDeviceState();
+        listening_ticks = state == kDeviceStateListening ? listening_ticks + 1 : 0;
+
+        if (wanted && !running) {
+            // Tunggu Xiaozhi selesai menjawab, akhiri obrolan, baru mulai video
+            if (listening_ticks == 5) {
+                app.ToggleChatState();
+            } else if (state == kDeviceStateIdle) {
+                if (camera->Start()) {
+                    StartServers();
+                } else {
+                    wanted = false;
+                }
+            }
+        } else if (!wanted && running) {
+            StopServers();
+            if (resume_chat.exchange(false) && app.GetDeviceState() == kDeviceStateIdle) {
+                app.ToggleChatState();
+            }
         }
     }
-    if (camera_ok) {
-        StartServer(&video_server, 81, "/stream", VideoHandler);
-    }
-    ESP_LOGI(kTag, "Video siap di http://esp32cam.local");
-    vTaskDelete(nullptr);
 }
 
 inline void Init(CamCamera* camera) {
-    xTaskCreate(StartTask, "web_start", 6144, camera, 2, nullptr);
+    xTaskCreate(ControlTask, "web_stream", 6144, camera, 2, nullptr);
+}
+
+inline void Request() {
+    wanted = true;
+}
+
+// Dipanggil tombol. true = tombol sudah dipakai untuk mematikan streaming.
+inline bool StopForChat() {
+    wanted = false;
+    if (!running) {
+        return false;
+    }
+    resume_chat = true;
+    return true;
 }
 
 inline std::string Address() {
@@ -122,7 +183,7 @@ inline std::string Address() {
         return "Belum terhubung ke WiFi";
     }
     char text[80];
-    snprintf(text, sizeof(text), "http://esp32cam.local atau http://" IPSTR, IP2STR(&ip.ip));
+    snprintf(text, sizeof(text), "http://" IPSTR, IP2STR(&ip.ip));
     return text;
 }
 
