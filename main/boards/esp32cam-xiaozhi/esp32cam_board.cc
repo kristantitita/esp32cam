@@ -142,7 +142,7 @@ public:
     Esp32CamBoard() : talk_button_(TALK_BUTTON_GPIO) {
         InitializeButtons();
         camera_ = new CamCamera();
-        web_stream::Init();
+        web_stream::Init(camera_);
         McpServer::GetInstance().AddTool(
             "self.camera.get_web_address",
             "Get the web address of the live camera video. Use it when the user asks for the camera address.",
