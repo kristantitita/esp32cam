@@ -134,6 +134,9 @@ private:
                 EnterWifiConfigMode();
                 return;
             }
+            if (web_stream::StopForChat()) {
+                return;   // Xiaozhi aktif lagi setelah video mati
+            }
             app.ToggleChatState();
         });
     }
@@ -144,11 +147,14 @@ public:
         camera_ = new CamCamera();
         web_stream::Init(camera_);
         McpServer::GetInstance().AddTool(
-            "self.camera.get_web_address",
-            "Get the web address of the live camera video. Use it when the user asks for the camera address.",
+            "self.camera.start_stream",
+            "Start live video streaming from the camera (user says e.g. 'streaming kamera'). "
+            "The voice chat ends automatically after your reply; the button stops the video.",
             PropertyList(),
             [](const PropertyList&) -> ToolResult {
-                return web_stream::Address();
+                web_stream::Request();
+                return "Streaming akan menyala di " + web_stream::Address() +
+                       ". Sebutkan singkat alamatnya, dan bahwa tombol mematikan video.";
             });
     }
 
